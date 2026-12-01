@@ -1,0 +1,10 @@
+raw_data/
+clean_data/
+output/forecasts.csv
+output/rh_quarterly_fits/
+output/*.zip
+.Rproj.user/
+.Rhistory
+.RData
+.DS_Store
+renv/library/

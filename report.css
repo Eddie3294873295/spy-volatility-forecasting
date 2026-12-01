@@ -1,0 +1,142 @@
+:root {
+  --paper: #fbfaf6;
+  --ink: #202e2c;
+  --forest: #163f37;
+  --muted: #526761;
+  --rule: #cdd8d1;
+  --serif: "STIX Two Text", "Iowan Old Style", Georgia, serif;
+  --sans: "Source Sans 3", "Helvetica Neue", Arial, sans-serif;
+}
+
+html { font-size: 100%; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem/1.65 var(--sans);
+}
+body .main-container {
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 0 clamp(18px, 4vw, 56px) 5rem;
+}
+#header {
+  padding: clamp(1.8rem, 4vw, 3.4rem) 0 1.65rem;
+  margin-bottom: 2rem;
+  border-top: 5px solid var(--forest);
+  border-bottom: 1px solid var(--rule);
+}
+#header .title {
+  max-width: 30ch;
+  margin: 0;
+  color: var(--forest);
+  font: 500 clamp(2.25rem, 4.8vw, 4rem)/1.04 var(--serif);
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+#header .subtitle {
+  margin: 1.1rem 0 0;
+  color: var(--muted);
+  font: 500 .94rem/1.5 var(--sans);
+}
+
+#TOC {
+  margin-bottom: 1.8rem;
+  color: var(--forest);
+  font: .875rem/1.4 var(--sans);
+}
+#TOC summary {
+  padding: .4rem 0;
+  font-size: .78rem;
+  font-weight: 700;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+#TOC ul { list-style: none; margin: 0; padding: 0; }
+#TOC details > ul { padding: .55rem .45rem .4rem 0; }
+#TOC ul ul {
+  margin: .15rem 0 .45rem .25rem;
+  padding-left: .75rem;
+  border-left: 1px solid var(--rule);
+}
+#TOC li { margin: 0; }
+#TOC a { display: block; padding: .2rem .25rem; color: var(--muted); text-decoration: none; }
+#TOC details > ul > li > a { color: var(--forest); font-weight: 700; }
+#TOC a:hover, #TOC a:focus-visible { background: #e8f0e9; color: var(--forest); }
+
+.section { min-width: 0; scroll-margin-top: 1rem; }
+.section h1, .section h2 { color: var(--forest); font-family: var(--serif); }
+.section h1 {
+  margin: 3.5rem 0 1rem;
+  padding-top: 1.45rem;
+  border-top: 1px solid var(--rule);
+  font-size: clamp(2rem, 3vw, 2.7rem);
+}
+#introduction > h1 { margin-top: 0; padding-top: 0; border: 0; }
+.section h2 { margin: 2.2rem 0 .8rem; font-size: clamp(1.65rem, 2.4vw, 2.05rem); }
+.section h3 { margin: 1.85rem 0 .65rem; color: var(--forest); font: 650 1.18rem/1.35 var(--sans); }
+.section p, .section ul { margin-bottom: 1rem; }
+.section li { margin: .35rem 0; }
+.section a { color: #116354; text-decoration: underline; text-underline-offset: .15em; }
+.section a:hover { color: #093c33; }
+:focus-visible { outline: 2px solid #177969; outline-offset: 2px; }
+
+.section table {
+  width: 100%;
+  margin: 1.25rem 0 1.5rem;
+  background: #fff;
+  font-size: .94rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.section table > thead > tr > th {
+  padding: .7rem .8rem;
+  border: 0;
+  background: var(--forest);
+  color: white;
+  vertical-align: bottom;
+}
+.section table > tbody > tr > td { padding: .7rem .8rem; border: 0; border-bottom: 1px solid var(--rule); }
+.section table > tbody > tr:nth-child(even) { background: #f0f4ee; }
+.section p:has(> math[display="block"]) {
+  margin: 1.1rem 0;
+  padding: .85rem;
+  border-left: 2px solid var(--rule);
+  background: #f0f4ee;
+  overflow-x: auto;
+}
+.section math[display="block"] { width: max-content; margin-inline: auto; }
+.section .figure, .heatmaps { margin: 1.25rem 0 1.6rem; }
+.section .figure img, .heatmaps img { background: white; border: 1px solid var(--rule); }
+.section .caption { margin-top: .5rem; color: var(--muted); font: .88rem/1.5 var(--sans); text-align: left; }
+.heatmaps { overflow-x: auto; }
+.heatmaps > p { min-width: 640px; margin: 0 0 .85rem; }
+
+@media (min-width: 1000px) {
+  .main-container { --rail: 235px; --gutter: clamp(32px, 4.5vw, 70px); }
+  #TOC { position: sticky; top: 1rem; float: left; width: var(--rail); }
+  #TOC details > ul { max-height: calc(100vh - 5rem); overflow-y: auto; }
+  .main-container > .level1 { margin-left: calc(var(--rail) + var(--gutter)); }
+}
+@media (max-width: 999px) {
+  body .main-container { max-width: 840px; }
+  #TOC { padding-bottom: .7rem; border-bottom: 1px solid var(--rule); }
+}
+@media (max-width: 640px) {
+  body { font-size: 1rem; }
+  .section table { display: block; overflow-x: auto; }
+  .section table > thead > tr > th, .section table > tbody > tr > td { padding: .55rem; }
+  #overall-forecast-accuracy table { font-size: .84rem; }
+  #overall-forecast-accuracy th, #overall-forecast-accuracy td { padding: .55rem .28rem; }
+  .section ul { padding-left: 1.2rem; }
+  .section h1 { margin-top: 2.3rem; }
+}
+@media print {
+  body { background: white; color: black; font-size: 10.5pt; }
+  body .main-container { max-width: none; padding: 0; }
+  #TOC { display: none; }
+  .main-container > .level1 { margin-left: 0; }
+  .section h1, .section h2, .section h3 { break-after: avoid; }
+  .section table, .section .figure, .heatmaps > p { break-inside: avoid; }
+  .heatmaps > p { min-width: 0; }
+}

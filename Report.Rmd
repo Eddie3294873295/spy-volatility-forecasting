@@ -1,0 +1,462 @@
+---
+title: "Volatility Forecasting: Can Option Derived Spot Volatility Add to its Accuracy?"
+subtitle: "SPY · Next-session realized volatility · March 2023 – August 2025"
+lang: en
+output:
+  html_document:
+    self_contained: true
+    math_method: mathml
+    toc: true
+    toc_depth: 3
+    css: report.css
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, fig.align = "center")
+forecast_path <- file.path("output", "forecasts.csv")
+if (!file.exists(forecast_path)) {
+  source(file.path("R", "run_backtest.R"), local = TRUE)
+  run_backtest()
+}
+
+# The same evaluation entry point is used in the report and on the command line.
+source(file.path("R", "evaluate.R"), local = TRUE)
+invisible(evaluate_forecasts())
+forecasts <- read.csv(forecast_path, stringsAsFactors = FALSE)
+scores <- read.csv(file.path("output", "model_scores.csv"), stringsAsFactors = FALSE)
+target_dates <- as.Date(forecasts$target_date)
+
+# Put all forecasts on the daily volatility scale before comparing them with realized SPY volatility.
+forecast_levels <- forecast_volatilities(forecasts)
+realized <- forecasts$realized_volatility
+first_refit <- forecasts$rh_refit_date[1]
+first_fit <- readRDS(file.path("output", "rh_quarterly_fits", paste0("fit-", first_refit, ".rds")))
+first_spot <- first_fit$daily[first_fit$daily$date == as.Date(first_refit), ]
+garch_scores <- scores[scores$model == "GARCH", ]
+har_scores <- scores[scores$model == "HAR", ]
+rh_scores <- scores[scores$model == "HAR + rough Heston", ]
+percent <- function(x) sprintf("%.2f%%", 100 * x)
+date_text <- function(x) {
+  day <- as.Date(x)
+  sprintf("%s %d, %s", month.name[as.integer(format(day, "%m"))],
+          as.integer(format(day, "%d")), format(day, "%Y"))
+}
+loss_change <- function(augmented, baseline) {
+  change <- 100 * (augmented / baseline - 1)
+  sprintf("%.1f%% %s", abs(change), if (change <= 0) "lower" else "higher")
+}
+criteria <- c("RMSE", "MAE", "QLIKE")
+leaders <- vapply(scores[criteria], function(values) scores$model[which.min(values)], character(1))
+ranking <- if (length(unique(leaders)) == 1) {
+  sprintf("%s had the lowest score on all three measures.", leaders[1])
+} else {
+  paste0("The lowest scores were ", paste(paste(criteria, leaders, sep = " for "), collapse = ", "), ".")
+}
+peak <- which.max(realized)
+```
+
+```{=html}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  const toc = document.getElementById("TOC");
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Contents";
+  details.append(summary, toc.querySelector("ul"));
+  toc.append(details);
+  const wide = window.matchMedia("(min-width: 1000px)");
+  details.open = wide.matches;
+  wide.addEventListener("change", function (event) { details.open = event.matches; });
+});
+</script>
+```
+
+# 1. Introduction
+
+Volatility forecasts help portfolio managers decide how large a position to carry into the next trading day. A position that fits a fund’s risk limit in a quiet market may expose it to much larger losses when prices begin to swing. Because turbulent days tend to cluster, recent trading history offers a natural starting point for forecasting that risk.
+
+Bollerslev’s GARCH(1,1) model captures this persistence by updating its variance forecast with the latest squared return shock and the previous variance estimate. Corsi’s heterogeneous autoregressive (HAR) model draws on trading history at three horizons. It forecasts next-day realized volatility from the most recent day’s realized volatility and its averages over the past five and 22 trading sessions. [Bollerslev (1986)](https://public.econ.duke.edu/~boller/Published_Papers/joe_86.pdf) and [Corsi (2009)](https://doi.org/10.1093/jjfinec/nbp001).
+
+Daily realized volatility, however, tells us little about when the largest price moves occurred. Two sessions can have the same realized volatility even if one was turbulent at the open and calm by the close, while the other turned turbulent in its final hour. I therefore ask whether closing prices of S&P 500 index (SPX) options can improve HAR’s forecast for the next trading day. My target is the open-to-close realized volatility of SPY, the fund that tracks the index.
+
+To test this question, I compare two HAR forecasts at each close. Both regressions use the same year of SPY data and the same daily, weekly and monthly volatility predictors. For the second forecast, I also use the rough Heston model to estimate spot volatility from that day’s closing SPX option quotes. Comparing the forecasts on the same next-day outcome lets me measure how much the closing estimate adds. I also fit GARCH as a benchmark based on closing returns.
+
+Across `r nrow(forecasts)` next-day forecasts, adding the closing rough Heston estimate to HAR produced `r loss_change(rh_scores$RMSE, har_scores$RMSE)` RMSE, `r loss_change(rh_scores$MAE, har_scores$MAE)` MAE and `r loss_change(rh_scores$QLIKE, har_scores$QLIKE)` QLIKE than plain HAR. Section 4 presents the experiment and its results. Section 5 examines the election-period overforecasts and the overlap between the spot estimate and SPY’s realized volatility.
+
+# 2. Data sources and cleaning
+
+I use SPY trades to measure the daily volatility of the exchange-traded fund that tracks the S&P 500. I also use options on the S&P 500 index (SPX) because their prices reflect expectations about future index movements.
+
+| Data | Source and observation |
+|:---|:---|
+| SPY trades | One five-minute IEX bar with open, high, low, close and volume. [HF Data Library](https://hfdatalibrary.com/pages/data) |
+| SPX option quotes | One contract on one quote date, with bid, ask, strike, expiry, activity, implied volatility and vega. [OptionMetrics IvyDB US via WRDS](https://wrds-www.wharton.upenn.edu/pages/about/data-vendors/optionmetrics/) |
+| SPX spot prices | One unadjusted index close per trading date. [Yahoo Finance S&P 500 index](https://finance.yahoo.com/quote/%5EGSPC/history/) |
+| SPX forward prices and zero rates | One forward per security, date, expiry and settlement convention. The zero curve gives an annual rate in percent for each date and maturity in days. [OptionMetrics via WRDS](https://wrds-www.wharton.upenn.edu/pages/about/data-vendors/optionmetrics/) |
+
+The submission includes the cleaned SPY daily series, option quotes and zero rates. Two supplemental files supply SPY closes and five missing daily realized volatility observations. Each supplemental row records its source. [Supplemental closes](raw_data/SPY_supplemental_closes.csv) and [supplemental realized volatility](raw_data/SPY_supplemental_realized_volatility.csv).
+
+## 2.1. From five-minute SPY bars to daily realized volatility
+
+I use 78 five-minute bars for a regular session and 42 for a scheduled early close. For each complete session, I take the first open, highest high, lowest low and last close across the five-minute bars. I sum the bar volumes to get daily trading volume.
+
+I calculate daily realized volatility from the opening price $P_0$ and the closing prices $P_1, \ldots, P_n$ of the session’s $n$ five-minute bars.
+
+$$
+\widehat{\sigma}_{\mathrm{day}}
+= \sqrt{\sum_{i=1}^{n} \left[\log\!\left(\frac{P_i}{P_{i-1}}\right)\right]^2}.
+$$
+
+[R code for five-minute returns and daily realized volatility](R/clean_SPY_data.R)
+
+## 2.2. From SPX quotes to a sample of traded options
+
+I keep SPX option quotes that meet all of the following rules.
+
+- **Quote date and maturity.** The quote date falls between March 1, 2022 and August 31, 2025, inclusive. I require 7–360 calendar days to expiry after subtracting one day for AM-settled contracts.
+- **Trading activity.** Both daily trading volume and open interest must be positive.
+- **Volatility and sensitivity.** Both implied volatility and vega must be positive.
+- **Out-of-the-money strike.** I match the SPX closing level by quote date and divide the raw strike by 1,000 to express it in index points. Both values must be positive. I keep calls with a strike above the close and puts with a strike below it.
+- **Bid and ask.** The bid must be positive and the ask must be at least the bid. I use their midpoint as the option price and require the bid–ask spread to be at most 30% of that midpoint.
+
+For pricing, I attach the SPX forward observed on the quote date by matching the security ID, date, expiry and AM/PM settlement. All strikes and both option types with that combination share the same forward. [R code for the option filters and price joins](R/clean_option_data.R)
+
+## 2.3. Matching interest rates to option maturities
+
+I linearly interpolate the quote date’s zero rates to the option’s adjusted maturity, using the nearest rate for maturities outside the curve. With annual rate $r$ in decimal form and $d$ days to expiry after the settlement adjustment, the discount factor is $e^{-rd/365}$. [R code for rate matching and discounting](R/data_parser.R)
+
+# 3. Method
+
+At the close of each trading day $t$, I forecast how much SPY will fluctuate between the next session’s open and close. I write $V_t$ for the realized volatility measured from day $t$’s five-minute returns, as in Section 2.1. At the time of the forecast, $V_t$ is known and $V_{t+1}$ is the quantity I want to predict.
+
+## 3.1. Models
+
+### 3.1.1. GARCH(1,1) uses changes in closing prices
+
+GARCH starts with SPY’s return from one close to the next. If $C_t$ is today’s closing price, that return is $r_t=\log(C_t/C_{t-1})$. The model treats the expected daily return as zero and updates its forecast of **variance**, the square of volatility, after each close.
+
+$$
+h_{t+1}=\omega+\alpha r_t^2+\beta h_t,
+\qquad
+\widehat{V}_{t+1}=\sqrt{h_{t+1}}.
+$$
+
+Taking the square root gives the volatility forecast $\widehat{V}_{t+1}$. The constant $\omega$ contributes a fixed amount each day, $\alpha$ controls the response to today’s price move, and $\beta$ controls how much of the previous variance forecast $h_t$ carries forward. Squaring the return means that a large gain and an equally large loss have the same effect. I estimate the three parameters by Gaussian maximum likelihood using the preceding calendar year of daily closing returns. The fit is updated at each forecast origin. Its close-to-close return input covers overnight moves as well as the trading session, whereas the forecast is scored against intraday realized volatility. [GARCH fitting code](R/models/garch.R)
+
+### 3.1.2. Plain log-HAR uses daily, weekly and monthly volatility
+
+Suppose SPY closes at 100, opens the next day at 100, rises to 102 by midday and closes back at 100. GARCH sees a zero close-to-close return. The five-minute returns still record the rise and fall. The heterogeneous autoregressive (HAR) model uses this intraday information by combining today’s realized volatility $V_t$ with its averages over the last five and 22 trading sessions. I call those averages $W_t$ and $M_t$. Both include today.
+
+$$
+\widehat{\ell}_{t+1}
+= b_0+b_d\log V_t+b_w\log W_t+b_m\log M_t.
+$$
+
+Here $\widehat{\ell}_{t+1}$ is the forecast of **log** realized volatility. I take each average before taking its natural logarithm. The reason of taking logarithm is because volatility is right skewed, so taking log can compensate for this skewness. I estimate the constant $b_0$ and the weights $b_d,b_w,b_m$ from past sessions. This lets the forecast respond both to an unusually volatile day and to a run of volatile weeks. [Log-HAR fitting code](R/models/har.R)
+
+### 3.1.3. Log-HAR with rough Heston spot volatility uses closing option prices
+
+Two sessions can have the same realized volatility even if the largest moves came early in one and late in the other. To capture conditions at the close, I use the rough Heston option-pricing model to estimate **spot volatility**, the level of volatility at that moment. “Rough” describes how sharply the model allows volatility to change over short intervals. [El Euch and Rosenbaum](https://arxiv.org/abs/1609.02108)
+
+I write $S_t$ for the annualized spot volatility estimated from SPX option quotes at the close of day $t$. Section 3.2 explains how I obtain it. I add its logarithm as the fourth predictor.
+
+$$
+\widehat{\ell}_{t+1}
+= c_0+c_d\log V_t+c_w\log W_t+c_m\log M_t+c_s\log S_t.
+$$
+
+I refit all five coefficients for this model. The weight $c_s$ measures how much the closing estimate changes the forecast when the three measures of trading history are held fixed. [Forecasting code](R/models/rough_heston/prediction.R)
+
+## 3.2. Spot volatility calibration
+
+I estimate five rough Heston parameters shared across the option panel and one spot variance for each trading date. The shared parameters describe how quickly variance reverts ($\kappa$), its long-run level ($\theta$), the size of shocks to variance ($\nu$), their correlation with return shocks ($\rho$), and the roughness of variance over time ($H$). I write $\Theta=(\kappa,\theta,\nu,\rho,H)$ for these parameters and $v_t$ for the annualized spot variance at a particular close. All options quoted that day share one $v_t$, across strikes and maturities.
+
+I adapt the option-panel estimation framework of Andersen, Fusari and Todorov, who estimate shared model parameters together with an unobserved state for each date. In this project the daily state is SPX spot variance. I fit it to the closing quotes by alternating between two steps. [Andersen, Fusari and Todorov (2015), *Parametric Inference and Dynamic State Recovery From Option Panels*](https://doi.org/10.3982/ECTA10719)
+
+**Step 1. Hold the parameters fixed and estimate each day's variance.** For each trial variance $v$, I use Fourier pricing to calculate each option’s model price $P_{tj}(\Theta,v)$ by numerical integration. I then compare that price with the option’s closing bid–ask midpoint. [Abi Jaber (2019), *Lifting the Heston Model*](https://doi.org/10.1080/14697688.2019.1615113) and [pricing code](R/models/rough_heston/pricing.R).
+
+For each of the day's $N_t$ quotes, I divide the difference between the model price and the bid–ask midpoint by the option's vega. Since vega measures how much the price changes with implied volatility, the resulting error $e_{tj}$ approximates an implied-volatility difference.
+
+$$
+e_{tj}(\Theta,v)=\frac{P_{tj}(\Theta,v)-P_{tj}^{\mathrm{mid}}}{\mathrm{Vega}_{tj}}.
+$$
+
+I use a one-dimensional search to find the variance that minimizes the day's loss.
+
+$$
+\hat v_t=\underset{0.001\leq v\leq 1.5}{\arg\min}
+\left[\frac{1}{N_t}\sum_{j=1}^{N_t}e_{tj}(\Theta,v)^2
++0.2\left(\sqrt v-\sqrt{252}\,V_t\right)^2\right].
+$$
+
+The first term measures how closely one variance fits the day's option prices. The second pulls the spot volatility estimate toward that day's observed SPY realized volatility. Multiplying $V_t$ by $\sqrt{252}$ puts it on the same annual scale as $\sqrt v$. A day with incomplete original SPY bar coverage contributes its option-pricing loss alone. [Daily variance estimation](R/models/rough_heston/calibration.R)
+
+**Step 2. Hold the daily variances fixed and update the shared parameters.** For each trial $\Theta$, I reprice every option using its own day's $\hat v_t$. I use R's `nlminb()` to find the five parameters that minimize the mean of $e_{tj}(\Theta,\hat v_t)^2$ across all quotes in the panel. The realized-volatility term stays constant during this step because the daily variances are fixed. I alternate the two steps until the total loss stabilizes, then run Step 1 once more with the fitted parameters. The annualized spot volatility I use in HAR is $S_t=\sqrt{\hat v_t}$. [Pricing code](R/models/rough_heston/pricing.R) and [calibration code](R/models/rough_heston/calibration.R).
+
+# 4. Experiments
+
+## 4.1. Experimental setup
+
+### 4.1.1. Initial calibration and forecast dates {#rolling-training-and-forecast-dates}
+
+The **initial calibration period for all three models** runs from **`r date_text(forecasts$train_start[1])` through `r date_text(forecasts$origin_date[1])`**, inclusive. At the final close of that window, I issue the first forecast for **`r date_text(target_dates[1])`**. All three models forecast the same `r nrow(forecasts)` out-of-sample sessions through `r date_text(tail(target_dates, 1))`.
+
+The initial rough Heston calibration uses `r format(first_fit$n_quotes, big.mark = ",", scientific = FALSE)` option quotes across `r nrow(first_fit$daily)` trading dates. It supplies the historical spot estimates for the first augmented HAR fit. At the first forecast close, the fitted spot variance was `r sprintf("%.5f", first_spot$spot_variance)`, giving an annualized spot volatility of **`r percent(first_spot$spot_volatility)`**.
+
+### 4.1.2. Recalibration policy by model
+
+Each rolling window begins one calendar year before the refit date and includes the refit day's close.
+
+| Model or component | When it is fitted | Data used |
+|:---|:---|:---|
+| GARCH(1,1) | Every trading close | Refit the variance equation by Gaussian maximum likelihood on the trailing year of SPY close-to-close returns. |
+| Plain HAR | Every trading close | Refit the intercept and three slopes on the trailing year of SPY realized volatility. |
+| HAR + rough Heston regression | Every trading close | Refit the intercept and all four slopes on the same training dates as plain HAR, adding the log of the closing spot volatility. |
+| Rough Heston shared parameters | First trading close of March, June, September and December | Run the two-step calibration in Section 3.2 on the trailing year of SPX option quotes and available SPY realized volatility. |
+| Rough Heston spot variance | Every trading close | The quarterly fit supplies spot variance on a refit date. Between refits, apply Step 1 to that day's data with the shared parameters held fixed. |
+
+Both HAR regressions use the supplemented SPY realized-volatility series. A training example is eligible only when all 22 trading days used for its predictors lie inside the window and its next-day outcome is known by the forecast close. This gives each regression **`r forecasts$n_har_train[1]` training examples** for its first fit. Once forecasting begins, the augmented HAR keeps each historical spot estimate as it was known at the time. [Backtest code](R/run_backtest.R)
+
+### 4.1.3. HAR training loss
+
+I fit both HAR regressions by ordinary least squares. At forecast close $t$, I choose coefficients $\beta$ to minimize the mean squared difference between the observed and fitted **log daily volatility** of the next session.
+
+$$
+\widehat{\beta}_t = \underset{\beta}{\arg\min}\;
+\frac{1}{n_t}\sum_{s\in\mathcal{T}_t}
+\left(\log V_{s+1}-x_s^{\mathsf T}\beta\right)^2.
+$$
+
+Here $\mathcal{T}_t$ contains the $n_t$ eligible training dates. For plain HAR, $x_s$ contains an intercept and the logs of daily, five-day average and 22-day average volatility. The augmented regression adds $\log S_s$, the log of the annualized rough Heston spot estimate. Each training date has equal weight in both fits. [HAR fitting code](R/models/har.R)
+
+### 4.1.4. Evaluation metrics
+
+To score the out-of-sample forecasts, I exponentiate each HAR prediction to recover daily volatility. GARCH already returns daily volatility by taking the square root of its conditional variance. I compare all three forecasts with the target session’s realized SPY volatility.
+
+For the $n$ target sessions, let $V_t$ be realized daily volatility and $\widehat V_t$ the forecast. I compare models on the same sessions. A lower score is better for each metric, and a model that predicts every session exactly scores zero on all three. [Evaluation code](R/evaluate.R)
+
+**Root mean squared error (RMSE)** gives extra weight to unusually large forecast errors. A miss of 0.4 percentage points contributes 16 times as much to the sum of squared errors as a miss of 0.1 percentage points. The final square root returns the score to volatility units. A few badly missed sessions can therefore drive RMSE even when forecasts on most days are close.
+
+$$
+\mathrm{RMSE}=\sqrt{\frac{1}{n}\sum_{t=1}^n (\widehat V_t-V_t)^2}.
+$$
+
+**Mean absolute error (MAE)** answers “How far off was the forecast on an average day?” It gives an overforecast and an underforecast of the same size equal weight. Doubling the size of a miss doubles its contribution, so MAE is less sensitive to extreme errors than RMSE. In this report, an MAE of 0.0015 means the daily volatility forecast missed by **0.15 percentage points on average**.
+
+$$
+\mathrm{MAE}=\frac{1}{n}\sum_{t=1}^n |\widehat V_t-V_t|.
+$$
+
+**Quasi-likelihood loss (QLIKE)** measures the error relative to the level of variance. I square both volatilities and form the ratio $q_t=V_t^2/\widehat V_t^2$. The score is unitless. It gives the same loss whenever that ratio is the same, whether the market was quiet or volatile.
+
+$$
+\mathrm{QLIKE}=\frac{1}{n}\sum_{t=1}^n(q_t-\log q_t-1).
+$$
+
+QLIKE penalizes a forecast that severely understates risk. Suppose SPY realizes 1.0% volatility. Forecasts of 0.5% and 1.5% both miss by 0.5 percentage points, so they contribute equally to MAE and RMSE. Their daily QLIKE losses are **1.61** and **0.26**, respectively. The lower forecast implies only one quarter of the variance that actually occurred.
+
+If one model has lower MAE but higher RMSE, it has reduced the average absolute miss while losing ground on the errors that receive the most weight when squared. If two models have similar MAE but different QLIKE, the lower QLIKE favors the model whose predicted variance better matches the realized variance in relative terms.
+
+## 4.2. Results
+
+### 4.2.1. Overall forecast accuracy
+
+```{r scores}
+knitr::kable(
+  scores, col.names = c("Model", "Sessions", "RMSE", "MAE", "QLIKE"),
+  digits = c(0, 0, 6, 6, 4), align = c("l", "r", "r", "r", "r")
+)
+```
+
+`r ranking` RMSE gives greater weight to large absolute misses. QLIKE is especially sensitive to forecasts that are small compared with subsequently realized variance.
+
+### 4.2.2. Daily forecasts
+
+Both HAR models tracked SPY’s realized daily volatility more closely than GARCH over the `r nrow(forecasts)` out-of-sample sessions. Relative to GARCH, RMSE was **`r loss_change(har_scores$RMSE, garch_scores$RMSE)` for plain HAR** and **`r loss_change(rh_scores$RMSE, garch_scores$RMSE)` for HAR + rough Heston**.
+
+```{r forecast-comparison, fig.path="output/figures/", fig.width=9, fig.height=7.4, dpi=110, fig.retina=1, out.width="100%", fig.alt="Three panels compare each model with realized daily volatility on shared axes.", fig.cap="Each panel pairs the same SPY realized volatility series in gray with one model's next-day forecast in color. All panels share a percentage scale."}
+# The shared axes allow the height and timing of each forecast to be compared.
+par(mfrow = c(3, 1), mar = c(1.0, 4.2, 1.8, 0.8),
+    oma = c(2.0, 0.2, 0.2, 0.1), mgp = c(2.3, 0.65, 0), tcl = -0.22,
+    las = 1, cex.axis = 0.87, col.axis = "#43545D", col.lab = "#293B43")
+colors <- c("#95572F", "#205B86", "#007765")
+limits <- c(0, 100 * max(realized, as.matrix(forecast_levels)))
+ticks <- pretty(limits, n = 4)
+for (i in seq_along(forecast_levels)) {
+  plot(target_dates, 100 * realized, type = "n", ylim = limits, xlab = "",
+       ylab = "Volatility (%)", axes = FALSE, yaxs = "i")
+  abline(h = ticks, col = "#E7ECEE", lwd = 0.8)
+  lines(target_dates, 100 * realized, col = "#919B9D", lwd = 0.95)
+  lines(target_dates, 100 * forecast_levels[[i]], col = colors[i], lwd = 1.3)
+  axis(2, at = ticks[ticks >= 0 & ticks <= limits[2]], lwd = 0, lwd.ticks = 1)
+  mtext(names(forecast_levels)[i], side = 3, adj = 0, line = 0.45, font = 2)
+  if (i == ncol(forecast_levels)) axis.Date(1, at = pretty(target_dates, n = 7), format = "%b %Y")
+}
+```
+
+The largest realized fluctuation occurred on **`r date_text(target_dates[peak])`**, when SPY realized **`r percent(realized[peak])`**. At the preceding close, GARCH forecast `r percent(forecast_levels$GARCH[peak])`, HAR forecast `r percent(forecast_levels$HAR[peak])` and HAR with rough Heston forecast `r percent(forecast_levels[["HAR + rough Heston"]][peak])`. Across all sessions, the extra option signal gave a smaller absolute forecast error than plain HAR on `r sum(abs(forecast_levels[["HAR + rough Heston"]] - realized) < abs(forecast_levels$HAR - realized))` of `r nrow(forecasts)` days. This count describes how often the signal helped, while the aggregate loss scores also reflect the size of the misses.
+
+### 4.2.3. Monthly improvement over HAR
+
+The two HAR models use the same training dates and realized-volatility predictors. Each heatmap measures what changes when I add the closing rough Heston spot estimate. I group forecasts by **target trading month** and calculate the percentage reduction in each monthly loss as $100(1-L_{\text{HAR + rough Heston}}/L_{\text{HAR}})$. Green means a lower loss after adding the spot estimate, and orange-red means a higher loss. Darker shades indicate larger changes. For example, **+20%** and **−20%** mean the loss fell or rose by one fifth, respectively.
+
+```{r monthly-har-comparison, include=FALSE}
+# Each row represents a target month. A positive value means the augmented HAR had lower loss.
+rh_months <- monthly_har_improvements(forecasts)
+wins <- colSums(rh_months[criteria] > 0)
+month_label <- function(key) {
+  day <- as.Date(paste0(key, "-01"))
+  paste(month.name[as.integer(format(day, "%m"))], format(day, "%Y"))
+}
+strong <- rh_months[which.max(rh_months$MAE), ]
+weak <- rh_months[which.min(rh_months$MAE), ]
+signed_pct <- function(x) sprintf("%+.1f%%", x)
+
+# Share a symmetric, linear percentage scale across all three figures.
+extent <- max(abs(as.matrix(rh_months[criteria])))
+ticks <- pretty(c(-extent, extent), n = 7)
+limit <- max(abs(ticks))
+green <- grDevices::colorRamp(c("#E4F3E6", "#72BD81", "#105331"), space = "Lab")
+orange_red <- grDevices::colorRamp(c("#FFF0E7", "#F19561", "#932D20"), space = "Lab")
+change_colors <- function(values) {
+  fills <- rep("#FAFAF7", length(values))
+  for (positive in c(FALSE, TRUE)) {
+    idx <- if (positive) which(values > 0) else which(values < 0)
+    if (!length(idx)) next
+    ramp <- if (positive) green else orange_red
+    fills[idx] <- grDevices::rgb(ramp(abs(values[idx]) / limit), maxColorValue = 255)
+  }
+  fills[is.na(values)] <- "#EFF1F0"
+  fills
+}
+
+draw_monthly_improvement <- function(metric) {
+  years <- unique(substr(rh_months$month, 1, 4))
+  ink <- "#203931"
+  top <- length(years) + 1.2
+  par(mar = c(0.12, 0.10, 0.12, 0.10), xaxs = "i", yaxs = "i", family = "sans")
+  plot.new()
+  plot.window(xlim = c(-0.53, 12.55), ylim = c(-0.28, top + 2.17))
+  text(-0.43, top + 1.73, paste(metric, "improvement from adding rough Heston to HAR"),
+       adj = 0, font = 2, cex = 1.22, col = ink)
+  text(1:12, top + 0.80, month.abb, font = 2, cex = 0.88, col = ink)
+
+  for (i in seq_along(years)) {
+    y <- top - i + 1L
+    text(-0.43, y, years[i], adj = 0, font = 2, cex = 0.99, col = ink)
+    calendar <- sprintf("%s-%02d", years[i], 1:12)
+    values <- rh_months[[metric]][match(calendar, rh_months$month)]
+    fills <- change_colors(values)
+    rect((1:12) - 0.48, y - 0.45, (1:12) + 0.48, y + 0.45, col = fills, border = NA)
+    # Use light lettering on dark tiles and keep months outside the test gray.
+    rgb <- grDevices::col2rgb(fills) / 255
+    linear <- ifelse(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055)^2.4)
+    luminance <- drop(c(0.2126, 0.7152, 0.0722) %*% linear)
+    text(1:12, y, ifelse(is.na(values), "–", signed_pct(values)), cex = 0.87,
+         col = ifelse(is.na(values), "#819087", ifelse(luminance < 0.179, "white", "#101914")))
+  }
+
+  # Draw the continuous legend at the same percentage positions as the tiles.
+  x_at <- function(value) 0.58 + (value + limit) / (2 * limit) * 11.40
+  steps <- seq(-limit, limit, length.out = 321)
+  left <- head(steps, -1)
+  right <- tail(steps, -1)
+  rect(x_at(left), 0.64, x_at(right), 0.83, col = change_colors((left + right) / 2), border = NA)
+  text(x_at(-limit), 1.20, "Higher loss", adj = 0, cex = 0.79, col = "#963F27")
+  text(x_at(limit), 1.20, "Lower loss", adj = 1, cex = 0.79, col = "#23683C")
+  segments(x_at(ticks), 0.64, x_at(ticks), 0.51, col = ink)
+  text(x_at(ticks), 0.27, ifelse(ticks == 0, "0%", sprintf("%+d%%", ticks)),
+       cex = 0.78, col = ink)
+}
+knitr::opts_template$set(har_heatmap = list(fig.path = "output/figures/", fig.width = 9.6,
+                                            fig.height = 3.05, dpi = 150, fig.retina = 1,
+                                            out.width = "100%"))
+```
+
+The three panels use the same color scale. Dashes mark months outside the test period.
+
+::: {.heatmaps tabindex="0" role="region" aria-label="Monthly improvement heatmaps for RMSE, MAE and QLIKE"}
+```{r monthly-rmse-vs-har, opts.label="har_heatmap", fig.alt="Monthly percentage change in RMSE from adding rough Heston to plain HAR. Green is an improvement and orange-red is a deterioration."}
+draw_monthly_improvement("RMSE")
+```
+
+```{r monthly-mae-vs-har, opts.label="har_heatmap", fig.alt="Monthly percentage change in MAE from adding rough Heston to plain HAR. Green is an improvement and orange-red is a deterioration."}
+draw_monthly_improvement("MAE")
+```
+
+```{r monthly-qlike-vs-har, opts.label="har_heatmap", fig.alt="Monthly percentage change in QLIKE from adding rough Heston to plain HAR. Green is an improvement and orange-red is a deterioration."}
+draw_monthly_improvement("QLIKE")
+```
+:::
+
+Adding the rough Heston spot estimate reduced RMSE in **`r wins[["RMSE"]]` of `r nrow(rh_months)` months**, MAE in **`r wins[["MAE"]]`** and QLIKE in **`r wins[["QLIKE"]]`**. The largest percentage reduction in MAE came in **`r month_label(strong$month)`**. That month the changes in RMSE, MAE and QLIKE were **`r signed_pct(strong$RMSE)`, `r signed_pct(strong$MAE)` and `r signed_pct(strong$QLIKE)`**. In **`r month_label(weak$month)`**, the weakest month by MAE, those figures were **`r signed_pct(weak$RMSE)`, `r signed_pct(weak$MAE)` and `r signed_pct(weak$QLIKE)`**.
+
+The forecast file contains one row per target trading day. The score file contains one row per model. [Daily forecasts](output/forecasts.csv) and [model scores](output/model_scores.csv).
+
+# 5. Discussion
+
+## 5.1. What closing option prices add to HAR
+
+In my daily realized-volatility measure, a 1% move at 10 a.m. contributes as much as a 1% move just before the closing bell. The closing SPX quotes can nevertheless reflect whether traders still expect large moves when they price their options that afternoon. The spot estimate gives HAR a way to use that information. I would expect it to help most when uncertainty visible at the close carries into the next SPY session.
+
+The largest full-sample gain was in QLIKE, which fell by `r sprintf("%.1f%%", 100 * (1 - rh_scores$QLIKE / har_scores$QLIKE))`. A forecast that is half the realized volatility understates variance by a factor of four. Bringing even a few such forecasts closer to the outcome can substantially reduce QLIKE. The monthly results show the other side of that response. Options can price an event several weeks away, while the forecast is scored on just the next trading session.
+
+## 5.2. Why did adding rough Heston reduce HAR’s accuracy in September–November 2024? {#september-through-november-2024}
+
+```{r election-period, include=FALSE}
+election_period <- format(target_dates, "%Y-%m") %in% c("2024-09", "2024-10", "2024-11")
+augmented <- forecast_levels[["HAR + rough Heston"]]
+overforecasts <- sum(augmented[election_period] > realized[election_period])
+nov6 <- match("2024-11-06", forecasts$target_date)
+spy_prices <- read.csv(file.path("clean_data", "SPY_daily.csv"))
+# The election-night move ends at the opening price where the scoring window begins.
+election_close <- spy_prices$close[match(forecasts$origin_date[nov6], spy_prices$date)]
+next_open <- spy_prices$open[match(forecasts$target_date[nov6], spy_prices$date)]
+overnight_return <- next_open / election_close - 1
+```
+
+The augmented HAR had higher losses on all three metrics in each of these months and overpredicted SPY volatility on **`r overforecasts` of `r sum(election_period)` sessions**. I interpret this as a special circumstance around the November 5 U.S. presidential election. Traders were already pricing election risk into SPX options in September. By late October, options expiring just after the vote implied higher volatility than shorter-dated contracts. [Cboe’s September review](https://www.cboe.com/insights/posts/index-insights-september-2024) and [election-week option prices](https://www.cboe.com/insights/posts/u-s-election-2024-what-the-options-data-says).
+
+That election premium could lift the estimated spot volatility while the index had yet to make the anticipated move, leading HAR to forecast too much volatility for the next session. The timing is especially clear on election night. SPY opened `r percent(overnight_return)` above its November 5 close, but the November 6 open-to-close session realized only `r percent(realized[nov6])` volatility.
+
+## 5.3. Limitations
+
+```{r spot-predictor-overlap, include=FALSE}
+# Compare the two HAR predictors on the initial fit dates when observed SPY
+# volatility entered the spot penalty.
+complete_sessions <- spy_prices[spy_prices$complete_session, c("date", "realized_volatility")]
+initial_spots <- merge(first_fit$daily[c("date", "spot_volatility")], complete_sessions, by = "date")
+spot_rv_correlation <- with(initial_spots, cor(log(spot_volatility), log(realized_volatility)))
+```
+
+The calibration penalty in Section 3.2 pulls the rough Heston spot estimate toward the same day’s annualized SPY realized volatility. Plain HAR already uses that day’s log realized volatility as a predictor. Across the `r nrow(initial_spots)` sessions with complete SPY data in the initial calibration window, the Pearson correlation between the two log predictors was **`r sprintf("%.2f", spot_rv_correlation)`**.
+
+This overlap leaves less new information for the spot estimate to contribute, which may help explain the modest gains over plain HAR. Repeating the backtest with the penalty set to zero would show how much this calibration choice affects forecast accuracy.
+
+# 6. Conclusion
+
+Closing SPX option prices added useful information about SPY’s next trading session. Across `r nrow(forecasts)` out-of-sample forecasts, adding the rough Heston spot estimate to HAR produced moderate gains in most months. All three losses fell together in **`r sum(rowSums(rh_months[criteria] > 0) == length(criteria))` of `r nrow(rh_months)` months**. Relative to plain HAR, the median monthly reductions were **`r sprintf("%.1f%%", median(rh_months$RMSE))` for RMSE**, **`r sprintf("%.1f%%", median(rh_months$MAE))` for MAE** and **`r sprintf("%.1f%%", median(rh_months$QLIKE))` for QLIKE**.
+
+The largest percentage improvement was in QLIKE, which penalizes large underestimates of variance. This suggests that closing option prices can be particularly useful when recent SPY returns understate the risk of the next session. How much they add depends partly on when the anticipated volatility appears in SPY’s intraday returns. The calibration penalty also pulls the spot estimate toward realized volatility, so it shares information with plain HAR. Further research can estimate spot volatility separately from shorter- and longer-dated options and test which estimate better predicts SPY’s volatility in the next trading session.
+
+# References
+
+## Research papers
+
+- Abi Jaber, E. (2019). Lifting the Heston model. *Quantitative Finance, 19*(12), 1995–2013. [DOI](https://doi.org/10.1080/14697688.2019.1615113)
+- Andersen, T. G., Fusari, N., & Todorov, V. (2015). Parametric inference and dynamic state recovery from option panels. *Econometrica, 83*(3), 1081–1145. [DOI](https://doi.org/10.3982/ECTA10719)
+- Bollerslev, T. (1986). Generalized autoregressive conditional heteroskedasticity. *Journal of Econometrics, 31*(3), 307–327. [DOI](https://doi.org/10.1016/0304-4076(86)90063-1)
+- Corsi, F. (2009). A simple approximate long-memory model of realized volatility. *Journal of Financial Econometrics, 7*(2), 174–196. [DOI](https://doi.org/10.1093/jjfinec/nbp001)
+- El Euch, O., & Rosenbaum, M. (2019). The characteristic function of rough Heston models. *Mathematical Finance, 29*(1), 3–38. [DOI](https://doi.org/10.1111/mafi.12173)
+
+## Data sources
+
+- Elkassabgi, A. (2026). *HF Data Library: High-Frequency U.S. Equity Data (1-Minute OHLCV)* [Data set]. Zenodo. [Dataset DOI](https://doi.org/10.5281/zenodo.19501604)
+- Eric1K. *SPY-Analysis* [Data file]. The one-minute SPY series supplies the five supplemental daily realized-volatility observations. [Archived data file](https://github.com/Eric1K/SPY-Analysis/blob/7c4157177c1247944f00af710639a82fd20c2ebe/SPY-1m-databento.csv)
+- OptionMetrics. *IvyDB US* [Data set]. SPX option quotes, forward prices and zero-coupon rates, accessed through Wharton Research Data Services. [WRDS data description](https://wrds-www.wharton.upenn.edu/pages/about/data-vendors/optionmetrics/)
+- Yahoo Finance. *S&P 500 historical data and supplemental SPY closing prices* [Data series]. [S&P 500 history](https://finance.yahoo.com/quote/%5EGSPC/history/) and [SPY closes with source URLs](raw_data/SPY_supplemental_closes.csv).
+
+## Market commentary
+
+- Cboe Global Markets. (2024, October 3). *Index Insights: September 2024*. [Monthly review](https://www.cboe.com/insights/posts/index-insights-september-2024)
+- Schwartz, H. (2024, October 31). *U.S. Election 2024: What the Options Data Says*. Cboe Global Markets. [Market analysis](https://www.cboe.com/insights/posts/u-s-election-2024-what-the-options-data-says)

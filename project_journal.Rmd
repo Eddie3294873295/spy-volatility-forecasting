@@ -1,0 +1,59 @@
+---
+title: "Volatility project journal"
+output: html_notebook
+---
+
+## 2026-11-10
+
+Today is the start of the project.
+
+### Project Proposal
+
+For an equity sales and trading role, I’d learn three families of volatility forecasts. Each answers a different desk question. 
+
+1.	Realized-volatility models tell you how long recent turbulence may last. 
+2.	Options-based models tell you what risk is already priced around a future event. 
+3.	Cross-stock models tell you when a quiet stock’s peers are giving you an early warning.
+4.  Use GARCH(1,1) as the benchmark
+
+### Bid-ask bounce:
+
+Even though the bid-ask spread remains the same, trades can happen on bid or ask. The price will bounce between bid and ask. A shorter window will show this bid-ask bounce more while a longer-window will be less affected. The trade off is that  longer window may be negligible to fast stock price changes.
+
+### GARCH(1,1) Model
+
+GARCH(1,1) model 
+
+### QLIKE
+
+Suppose h is the forecast variance, v is the realized variance
+
+1. first calculate the ratio q = v/h
+
+2. calculate L = q - ln(q) + 1. When q = 0, L = 0, meaning that our forecast is perfect.
+
+## 2026-11-11
+
+Today's focus is on HAR model that incorporates option information
+
+options contain the volatility information in in the future and present
+
+1. option prices may reflect the expectation of future volatilities
+2. option prices may contain information that helps to estimate current volatility more accurately
+
+### Rough volatility models
+
+- it captures a more irregular volatility evolution
+- irregular measures how fast does volatility shrinks when reducing the time period 
+  - size of volatility change in delta(t) is delta(t)^H
+  
+  
+  
+  
+  
+- weights historical shocks by (t-s)^(H-0.5). when H = 0.5, it is the Heston model - historical shocks are weighted equally
+- 
+
+## 2026-11-12
+
+### Data cleaning for options completed. 
